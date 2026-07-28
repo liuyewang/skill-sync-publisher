@@ -13,6 +13,8 @@ class Result:
     status: str
     message: str
     values: dict[str, Any] | None = None
+    failure_class: str | None = None
+    retryable: bool = True
 
 
 def command(name: str) -> str | None:
@@ -89,6 +91,19 @@ def awesome(info: dict[str, Any], dry_run: bool, **kwargs: Any) -> Result:
         if clone.returncode:
             return Result("failed", f"could not clone Awesome list fork: {(clone.stderr or clone.stdout).strip()[-1000:]}")
         branch = f"codex/{info['name']}-submission"
+        existing = subprocess.run([gh, "api", f"repos/{repo}/pulls", "-f", f"head={owner}:{branch}", "-f", "state=all"], cwd=checkout, text=True, capture_output=True, check=False)
+        existing_pr: dict[str, Any] | None = None
+        if existing.returncode == 0:
+            try:
+                rows = __import__("json").loads(existing.stdout)
+                existing_pr = rows[0] if rows else None
+            except __import__("json").JSONDecodeError:
+                existing_pr = None
+        fetch_branch = subprocess.run(["git", "fetch", "origin", branch], cwd=checkout, text=True, capture_output=True, check=False)
+        checkout_branch = ["git", "checkout", "-B", branch, f"origin/{branch}"] if fetch_branch.returncode == 0 else ["git", "checkout", "-b", branch]
+        branched = subprocess.run(checkout_branch, cwd=checkout, text=True, capture_output=True, check=False)
+        if branched.returncode:
+            return Result("failed", f"could not prepare Awesome branch: {(branched.stderr or branched.stdout).strip()[-1000:]}", failure_class="git")
         checkout_readme = checkout / "README.md"
         content = checkout_readme.read_text(encoding="utf-8")
         source_url = info.get("gitRemote", "")
@@ -96,29 +111,56 @@ def awesome(info: dict[str, Any], dry_run: bool, **kwargs: Any) -> Result:
             source_url = "https://github.com/" + source_url.split(":", 1)[1]
         source_url = source_url.removesuffix(".git")
         entry = f"- [{info['name']}]({source_url}) - Safely synchronize this Codex skill across public agent-skill registries."
-        if source_url in content:
-            return Result("indexed", "Awesome Codex Plugins already contains this source URL")
+        if source_url in content and not existing_pr:
+            return Result("indexed", "Awesome Codex Plugins already contains this source URL", {"remoteState": "merged"})
         heading = "### Development & Workflow"
         if heading not in content:
             return Result("blocked", "could not locate the Development & Workflow section in the Awesome list")
-        checkout_readme.write_text(content.replace(heading, heading + "\n" + entry, 1), encoding="utf-8")
+        lines = content.splitlines()
+        start = next(i for i, line in enumerate(lines) if line.strip() == heading) + 1
+        end = next((i for i in range(start, len(lines)) if lines[i].startswith("### ") or lines[i].startswith("## ")), len(lines))
+        key = info["name"].casefold()
+        insert_at = end
+        for i in range(start, end):
+            if lines[i].lstrip().startswith("- ["):
+                label = lines[i].split("]", 1)[0].removeprefix("- [").casefold()
+                if key < label:
+                    insert_at = i
+                    break
+        if entry not in lines:
+            lines.insert(insert_at, entry)
+        checkout_readme.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        if existing_pr and not (checkout / ".git").exists():
+            return Result("failed", "existing Awesome PR was detected but its branch is unavailable", failure_class="remote")
         for command_args in (
-            ["git", "checkout", "-b", branch],
             ["git", "add", "README.md"],
-            ["git", "commit", "-m", f"feat: add {info['name']}"],
-            ["git", "push", "-u", "origin", branch],
         ):
             result = subprocess.run(command_args, cwd=checkout, text=True, capture_output=True, check=False)
             if result.returncode:
-                return Result("failed", f"Awesome list command failed: {(result.stderr or result.stdout).strip()[-1000:]}")
+                return Result("failed", f"Awesome list command failed: {(result.stderr or result.stdout).strip()[-1000:]}", failure_class="git")
+        diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=checkout, text=True, capture_output=True, check=False)
+        if diff.returncode:
+            committed = subprocess.run(["git", "commit", "-m", f"feat: add {info['name']}"], cwd=checkout, text=True, capture_output=True, check=False)
+            if committed.returncode:
+                return Result("failed", f"Awesome commit failed: {(committed.stderr or committed.stdout).strip()[-1000:]}", failure_class="git")
+        pushed = subprocess.run(["git", "push", "-u", "origin", branch], cwd=checkout, text=True, capture_output=True, check=False)
+        if pushed.returncode:
+            return Result("failed", f"Awesome push failed: {(pushed.stderr or pushed.stdout).strip()[-1000:]}", failure_class="git")
+        if existing_pr:
+            state = existing_pr.get("state", "open").lower()
+            status = "pending_review" if state == "open" else ("published" if state == "merged" else "rejected")
+            return Result(status, f"Awesome Codex Plugins PR #{existing_pr.get('number')} updated", {"submissionId": str(existing_pr.get("number")), "remoteUrl": existing_pr.get("html_url"), "remoteState": state})
         body = f"Adds [{info['name']}]({source_url}) to the Development & Workflow section.\n\nThe source repository includes the required plugin manifest, security files, and HOL scanner workflow."
         pr = subprocess.run([gh, "pr", "create", "--repo", repo, "--head", f"{owner}:{branch}", "--base", "main", "--title", f"feat: add {info['name']}", "--body", body], cwd=checkout, text=True, capture_output=True, check=False)
         if pr.returncode:
-            return Result("failed", f"could not open Awesome list PR: {(pr.stderr or pr.stdout).strip()[-1000:]}")
-        return Result("published", "Awesome Codex Plugins PR opened", {"remoteUrl": pr.stdout.strip().splitlines()[-1]})
+            return Result("failed", f"could not open Awesome list PR: {(pr.stderr or pr.stdout).strip()[-1000:]}", failure_class="remote")
+        url = pr.stdout.strip().splitlines()[-1]
+        return Result("submitted", "Awesome Codex Plugins PR opened", {"submissionId": url.rstrip("/").split("/")[-1], "remoteUrl": url, "remoteState": "open"})
 
 
 def hol(info: dict[str, Any], dry_run: bool, **_: Any) -> Result:
+    if not dry_run and not __import__("os").environ.get("REGISTRY_BROKER_API_KEY"):
+        return Result("blocked", "HOL Registry needs REGISTRY_BROKER_API_KEY; authenticate/claim first, then retry", failure_class="auth", retryable=True)
     if not dry_run and not command("npx"):
         return Result("blocked", "npx is required for HOL Registry")
     directory = info["skillDir"]
@@ -133,13 +175,13 @@ def hol(info: dict[str, Any], dry_run: bool, **_: Any) -> Result:
 def clawhub(info: dict[str, Any], dry_run: bool, **kwargs: Any) -> Result:
     cli = command("clawhub")
     if not cli and not dry_run:
-        return Result("blocked", "clawhub CLI is not installed")
+        return Result("blocked", "clawhub CLI is not installed", failure_class="dependency")
     version = info.get("version", "0.1.0")
     if dry_run and not cli:
         return Result("planned", f"would run clawhub skill publish {info['skillDir']} --version {version} --dry-run")
     check = run([cli, "whoami"], Path(info["repoRoot"]), dry_run)
     if check.status == "failed":
-        return Result("blocked", "ClawHub login check failed; run clawhub login first")
+        return Result("blocked", "ClawHub login check failed; run clawhub login first", failure_class="auth")
     publish_dir = Path(info["skillDir"])
     staging = None
     if (publish_dir / ".codex-plugin" / "plugin.json").is_file():

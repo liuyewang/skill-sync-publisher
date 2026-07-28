@@ -25,20 +25,25 @@ source. Read `references/platform-matrix.md` before working with a platform and
 
 ## Commands
 
-Run `bin/skill-sync` from this skill directory, or replace it with
-`python3 scripts/sync.py` when invoking the implementation directly:
+Run `bin/skill-sync` from the repository root:
 
 ```text
 bin/skill-sync init <skill-dir>
 bin/skill-sync preflight <skill-dir>
+bin/skill-sync layout --check
+bin/skill-sync layout --write
 bin/skill-sync sync <skill-dir> --dry-run --json
 bin/skill-sync sync <skill-dir> --platform github,clawhub
 bin/skill-sync sync <skill-dir> --resume
-bin/skill-sync status <skill-dir>
+bin/skill-sync status <skill-dir> --refresh
 bin/skill-sync reset-choice <skill-dir> <platform>
 bin/skill-sync reset-all <skill-dir>
 bin/skill-sync forget <skill-dir>
 ```
+
+`skills/skill-sync-publisher/` is the canonical skill content. Root `SKILL.md`
+and `agents/openai.yaml` are generated mirrors; use `layout --write` after a
+canonical change and `layout --check` in CI.
 
 `sync` is confirmation-gated by default. `--yes` is intended for an already
 reviewed, authenticated automation job; it does not bypass platform choice or
@@ -48,16 +53,13 @@ blocked.
 ## Platform behavior
 
 - GitHub: commit and push only the target skill files after confirmation.
-- Awesome Codex Plugins: create/update a PR only when a valid plugin manifest
-  exists; ordinary skills are blocked unless the caller explicitly uses the
-  future `--as-plugin` projection.
-- HOL Registry: use the official `npx @hol-org/registry` quote/publish flow.
-- ClawHub: use `clawhub whoami`, dry-run, then semver publish.
+- Awesome Codex Plugins: create or update a PR only when a valid plugin manifest
+  exists; ordinary skills are blocked unless explicitly projected.
+- HOL Registry: use the official `npx @hol-org/registry` quote/publish flow and
+  require `REGISTRY_BROKER_API_KEY` before an authenticated publish.
+- ClawHub: use `clawhub whoami`, dry-run, then the manifest version as semver.
 - skills.sh, SkillsMP, LobeHub, Cursor Directory: verify public GitHub source
-  and produce/check an index or browser handoff; do not pretend these are file
-  upload APIs. A `planned` result means the user must complete the displayed
-  web submission/verification step and rerun `status`; it is not recorded as a
-  successful publication.
+  and produce/check an index or browser handoff; `planned` is not success.
 
-Keep platform-specific commands and URLs in the reference file so they can be
-updated without bloating this workflow.
+Never publish to an unselected platform, duplicate an open PR, or claim that a
+manual directory submission is complete before the user confirms it.

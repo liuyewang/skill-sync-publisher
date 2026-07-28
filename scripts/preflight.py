@@ -105,6 +105,7 @@ def inspect(skill_dir: Path) -> dict[str, Any]:
         "files": files,
         "sourceHash": f"sha256:{digest.hexdigest()}",
         "gitBranch": _git(repo_root, "branch", "--show-current"),
+        "gitCommit": _git(repo_root, "rev-parse", "HEAD"),
         "gitRemote": _git(repo_root, "remote", "get-url", "origin"),
         "gitStatus": _git(repo_root, "status", "--short"),
         "unrelatedGitChanges": unrelated,

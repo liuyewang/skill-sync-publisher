@@ -18,6 +18,7 @@ PLATFORMS = (
     "clawhub",
     "cursor-directory",
 )
+STATUSES = {"planned", "submitted", "pending_review", "published", "rejected", "blocked", "failed", "skipped", "indexed"}
 
 
 def now() -> str:
@@ -32,13 +33,34 @@ def state_path() -> Path:
 def load() -> dict[str, Any]:
     path = state_path()
     if not path.exists():
-        return {"version": 1, "skills": {}}
+        return {"version": 2, "skills": {}}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise RuntimeError(f"cannot read state file {path}: {exc}") from exc
     if not isinstance(data, dict) or not isinstance(data.get("skills", {}), dict):
         raise RuntimeError(f"invalid state file {path}")
+    return migrate(data)
+
+
+def migrate(data: dict[str, Any]) -> dict[str, Any]:
+    data["version"] = max(int(data.get("version", 1)), 2)
+    for skill in data.get("skills", {}).values():
+        for platform, item in skill.setdefault("platforms", {}).items():
+            if not isinstance(item, dict):
+                skill["platforms"][platform] = item = {}
+            item.setdefault("submissionId", item.get("remoteId"))
+            item.setdefault("remoteUrl", item.get("remoteUrl"))
+            item.setdefault("remoteState", None)
+            item.setdefault("lastCheckedAt", None)
+            item.setdefault("lastSourceCommit", item.get("sourceCommit"))
+            item.setdefault("lastPublishedVersion", item.get("publishedVersion"))
+            item.setdefault("failureClass", None)
+            item.setdefault("retryable", item.get("status") in {"failed", "blocked"})
+            if platform == "awesome-codex-plugins" and item.get("status") == "published":
+                url = str(item.get("remoteUrl") or "")
+                if "/pull/" in url or item.get("remoteState") in {"open", "pending", "unknown", None}:
+                    item["status"] = "submitted"
     return data
 
 

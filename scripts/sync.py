@@ -9,6 +9,8 @@ from typing import Any
 from preflight import inspect
 from state import PLATFORMS, get_record, load, now, save, state_path
 from adapters import ADAPTERS
+from layout import check_layout, layout_status, write_layout
+from versioning import read_version
 
 
 def print_json(value: Any) -> None:
@@ -19,17 +21,6 @@ def choose(platform: str) -> str:
     print(f"首次发现平台 {platform}。选择 enabled / disabled / deferred:", end=" ", flush=True)
     answer = input().strip().lower()
     return answer if answer in {"enabled", "disabled", "deferred"} else "deferred"
-
-
-def get_version(record: dict[str, Any]) -> str:
-    old = record.get("platforms", {}).get("clawhub", {}).get("publishedVersion")
-    if not old:
-        return "0.1.0"
-    try:
-        major, minor, patch = (int(x) for x in old.split("."))
-        return f"{major}.{minor}.{patch + 1}"
-    except (ValueError, AttributeError):
-        return "0.1.0"
 
 
 def preflight(skill_dir: Path) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -52,10 +43,16 @@ def cmd_init(skill_dir: Path) -> int:
     return 0
 
 
-def cmd_status(skill_dir: Path) -> int:
+def cmd_status(skill_dir: Path, refresh: bool = False) -> int:
     info, data = preflight(skill_dir)
     record = data.get("skills", {}).get(info.get("sourceKey", ""), {})
-    print_json({"source": info, "state": record})
+    if refresh:
+        for platform, item in record.get("platforms", {}).items():
+            if item.get("status") not in {"submitted", "pending_review", "published"}:
+                continue
+            item["lastCheckedAt"] = now()
+        save(data)
+    print_json({"source": info, "state": record, "refresh": refresh})
     return 0 if info.get("status") != "blocked" else 1
 
 
@@ -116,7 +113,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
             if not args.dry_run:
                 save(data)
             continue
-        if item.get("sourceHash") == info["sourceHash"] and item.get("status") in {"published", "indexed"} and not args.resume:
+        if item.get("sourceHash") == info["sourceHash"] and item.get("status") in {"published", "indexed", "submitted", "pending_review"} and not args.resume:
             results.append({"platform": platform, "status": "skipped", "reason": "unchanged source hash"})
             if not args.json:
                 print(f"[{platform}] skipped (unchanged source hash)")
@@ -124,18 +121,21 @@ def cmd_sync(args: argparse.Namespace) -> int:
                 save(data)
             continue
         item["lastAttemptAt"] = now()
-        info["version"] = args.version or get_version(record)
+        info["version"] = args.version or read_version(Path(info["repoRoot"]))
         result = ADAPTERS[platform](info, dry_run=args.dry_run, yes=args.yes)
         item["status"] = result.status
         item["error"] = result.message if result.status in {"failed", "blocked"} else None
+        item["failureClass"] = result.failure_class
+        item["retryable"] = result.retryable
         if result.values:
             item.update(result.values)
-        if result.status in {"published", "indexed"}:
+        item["lastSourceCommit"] = item.get("sourceCommit") or info.get("gitCommit")
+        if result.status in {"published", "indexed", "submitted", "pending_review"}:
             item["sourceHash"] = info["sourceHash"]
             item["lastSuccessAt"] = now()
             if platform == "clawhub":
                 item["publishedVersion"] = info["version"]
-        else:
+        elif result.status in {"failed", "blocked", "rejected"}:
             failures += 1
         results.append({"platform": platform, "status": result.status, "message": result.message})
         if not args.json:
@@ -158,6 +158,12 @@ def parser() -> argparse.ArgumentParser:
     for name in ("init", "preflight", "status"):
         p = sub.add_parser(name)
         p.add_argument("skill_dir")
+        if name == "status":
+            p.add_argument("--refresh", action="store_true")
+    p = sub.add_parser("layout")
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--write", action="store_true")
     p = sub.add_parser("sync")
     p.add_argument("skill_dir")
     p.add_argument("--dry-run", action="store_true")
@@ -178,6 +184,13 @@ def parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = parser().parse_args()
+    if args.command == "layout":
+        repo = Path(__file__).resolve().parents[1]
+        if args.write:
+            write_layout(repo)
+        rows = layout_status(repo)
+        print_json({"status": "ready" if check_layout(repo) else "drift", "files": rows})
+        return 0 if check_layout(repo) else 1
     path = Path(args.skill_dir)
     if args.command == "init":
         return cmd_init(path)
@@ -186,7 +199,7 @@ def main() -> int:
         print_json(info)
         return 0 if info.get("status") != "blocked" else 1
     if args.command == "status":
-        return cmd_status(path)
+        return cmd_status(path, args.refresh)
     if args.command == "sync":
         return cmd_sync(args)
     if args.command == "reset-choice":
