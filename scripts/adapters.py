@@ -140,10 +140,28 @@ def clawhub(info: dict[str, Any], dry_run: bool, **kwargs: Any) -> Result:
     check = run([cli, "whoami"], Path(info["repoRoot"]), dry_run)
     if check.status == "failed":
         return Result("blocked", "ClawHub login check failed; run clawhub login first")
-    preview = run([cli, "skill", "publish", info["skillDir"], "--version", version, "--dry-run"], Path(info["repoRoot"]), dry_run)
+    publish_dir = Path(info["skillDir"])
+    staging = None
+    if (publish_dir / ".codex-plugin" / "plugin.json").is_file():
+        staging = tempfile.TemporaryDirectory(prefix="skill-sync-clawhub-")
+        staged_dir = Path(staging.name) / publish_dir.name
+        staged_dir.mkdir(parents=True)
+        for name in ("SKILL.md", "agents", "scripts", "references"):
+            source = publish_dir / name
+            target = staged_dir / name
+            if source.is_dir():
+                shutil.copytree(source, target)
+            elif source.is_file():
+                shutil.copy2(source, target)
+        publish_dir = staged_dir
+    preview = run([cli, "skill", "publish", str(publish_dir), "--version", version, "--dry-run"], Path(info["repoRoot"]), dry_run)
     if preview.status == "failed" or dry_run or not kwargs.get("yes", False):
-        return preview if dry_run or preview.status == "failed" else Result("planned", "ClawHub dry-run is ready; user confirmation is required before publish", {"preview": preview.message})
-    return run([cli, "skill", "publish", info["skillDir"], "--version", version], Path(info["repoRoot"]))
+        result = preview if dry_run or preview.status == "failed" else Result("planned", "ClawHub dry-run is ready; user confirmation is required before publish", {"preview": preview.message})
+    else:
+        result = run([cli, "skill", "publish", str(publish_dir), "--version", version], Path(info["repoRoot"]))
+    if staging is not None:
+        staging.cleanup()
+    return result
 
 
 def directory(info: dict[str, Any], platform: str, **_: Any) -> Result:
