@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -46,6 +47,9 @@ def github(info: dict[str, Any], dry_run: bool, yes: bool) -> Result:
     message = f"feat(skill): publish {info['name']} v{info.get('version', '0.1.0')}"
     if dry_run:
         return Result("planned", f"would commit target skill with: {message}, then push current branch")
+    if not info.get("gitStatus"):
+        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, text=True, capture_output=True, check=False).stdout.strip()
+        return Result("published", "GitHub source is already clean and current", {"sourceCommit": sha})
     add = run(["git", "add", "--", info["skillDir"]], root)
     if add.status == "failed":
         return add
@@ -59,10 +63,59 @@ def github(info: dict[str, Any], dry_run: bool, yes: bool) -> Result:
     return Result("published", "GitHub source pushed", {"sourceCommit": sha})
 
 
-def awesome(info: dict[str, Any], dry_run: bool, **_: Any) -> Result:
+def awesome(info: dict[str, Any], dry_run: bool, **kwargs: Any) -> Result:
     if not info.get("pluginManifest"):
         return Result("blocked", "Awesome Codex Plugins requires a valid .codex-plugin/plugin.json; ordinary skills are not auto-wrapped")
-    return Result("planned", "create/update a GitHub PR in the Awesome Codex Plugins list; verify target repository and entry format at runtime")
+    gh = command("gh")
+    if not gh:
+        return Result("blocked", "gh CLI is required for the Awesome Codex Plugins PR")
+    if dry_run or not kwargs.get("yes", False):
+        return Result("planned", "fork the curated list, add one README entry, push a branch, and open a PR")
+    root = Path(info["repoRoot"])
+    auth = run([gh, "auth", "status"], root)
+    if auth.status == "failed":
+        return Result("blocked", "GitHub login check failed; run gh auth login first")
+    repo = "hashgraph-online/awesome-codex-plugins"
+    owner = "liuyewang"
+    fork = f"{owner}/awesome-codex-plugins"
+    view = subprocess.run([gh, "repo", "view", fork], cwd=root, text=True, capture_output=True, check=False)
+    if view.returncode:
+        created = subprocess.run([gh, "repo", "fork", repo, "--clone=false"], cwd=root, text=True, capture_output=True, check=False)
+        if created.returncode:
+            return Result("failed", f"could not create Awesome list fork: {(created.stderr or created.stdout).strip()[-1000:]}")
+    with tempfile.TemporaryDirectory(prefix="awesome-codex-plugins-") as temp:
+        checkout = Path(temp) / "list"
+        clone = subprocess.run(["git", "clone", f"https://github.com/{fork}.git", str(checkout)], cwd=root, text=True, capture_output=True, check=False)
+        if clone.returncode:
+            return Result("failed", f"could not clone Awesome list fork: {(clone.stderr or clone.stdout).strip()[-1000:]}")
+        branch = f"codex/{info['name']}-submission"
+        checkout_readme = checkout / "README.md"
+        content = checkout_readme.read_text(encoding="utf-8")
+        source_url = info.get("gitRemote", "")
+        if source_url.startswith("git@github.com:"):
+            source_url = "https://github.com/" + source_url.split(":", 1)[1]
+        source_url = source_url.removesuffix(".git")
+        entry = f"- [{info['name']}]({source_url}) - Safely synchronize this Codex skill across public agent-skill registries."
+        if source_url in content:
+            return Result("indexed", "Awesome Codex Plugins already contains this source URL")
+        heading = "### Development & Workflow"
+        if heading not in content:
+            return Result("blocked", "could not locate the Development & Workflow section in the Awesome list")
+        checkout_readme.write_text(content.replace(heading, heading + "\n" + entry, 1), encoding="utf-8")
+        for command_args in (
+            ["git", "checkout", "-b", branch],
+            ["git", "add", "README.md"],
+            ["git", "commit", "-m", f"feat: add {info['name']}"],
+            ["git", "push", "-u", "origin", branch],
+        ):
+            result = subprocess.run(command_args, cwd=checkout, text=True, capture_output=True, check=False)
+            if result.returncode:
+                return Result("failed", f"Awesome list command failed: {(result.stderr or result.stdout).strip()[-1000:]}")
+        body = f"Adds [{info['name']}]({source_url}) to the Development & Workflow section.\n\nThe source repository includes the required plugin manifest, security files, and HOL scanner workflow."
+        pr = subprocess.run([gh, "pr", "create", "--repo", repo, "--head", f"{owner}:{branch}", "--base", "main", "--title", f"feat: add {info['name']}", "--body", body], cwd=checkout, text=True, capture_output=True, check=False)
+        if pr.returncode:
+            return Result("failed", f"could not open Awesome list PR: {(pr.stderr or pr.stdout).strip()[-1000:]}")
+        return Result("published", "Awesome Codex Plugins PR opened", {"remoteUrl": pr.stdout.strip().splitlines()[-1]})
 
 
 def hol(info: dict[str, Any], dry_run: bool, **_: Any) -> Result:

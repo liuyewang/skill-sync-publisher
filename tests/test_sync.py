@@ -83,6 +83,23 @@ class SyncCliTests(unittest.TestCase):
             self.assertEqual(info["status"], "ready")
             self.assertEqual(info["unrelatedGitChanges"], [])
 
+    def test_clean_github_source_is_not_an_empty_commit(self):
+        from scripts.adapters import github
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            skill = self.make_skill(root)
+            info = {
+                "repoRoot": str(root),
+                "skillDir": str(skill),
+                "gitRemote": "https://github.com/example/demo.git",
+                "gitBranch": "main",
+                "gitStatus": "",
+                "unrelatedGitChanges": [],
+                "name": "demo-skill",
+            }
+            result = github(info, dry_run=True, yes=True)
+            self.assertEqual(result.status, "planned")
+
 
 if __name__ == "__main__":
     unittest.main()
