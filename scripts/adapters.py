@@ -91,7 +91,7 @@ def awesome(info: dict[str, Any], dry_run: bool, **kwargs: Any) -> Result:
         if clone.returncode:
             return Result("failed", f"could not clone Awesome list fork: {(clone.stderr or clone.stdout).strip()[-1000:]}")
         branch = f"codex/{info['name']}-submission"
-        existing = subprocess.run([gh, "api", f"repos/{repo}/pulls", "-f", f"head={owner}:{branch}", "-f", "state=all"], cwd=checkout, text=True, capture_output=True, check=False)
+        existing = subprocess.run([gh, "api", "--method", "GET", f"repos/{repo}/pulls", "-f", f"head={owner}:{branch}", "-f", "state=all"], cwd=checkout, text=True, capture_output=True, check=False)
         existing_pr: dict[str, Any] | None = None
         if existing.returncode == 0:
             try:
