@@ -105,17 +105,23 @@ def cmd_sync(args: argparse.Namespace) -> int:
             else:
                 choice = choose(platform)
             item["choice"] = choice
+            if not args.dry_run:
+                save(data)
         if choice != "enabled":
             item["status"] = "skipped"
             result_row = {"platform": platform, "status": "skipped", "choice": choice}
             results.append(result_row)
             if not args.json:
                 print(f"[{platform}] skipped ({choice})")
+            if not args.dry_run:
+                save(data)
             continue
         if item.get("sourceHash") == info["sourceHash"] and item.get("status") in {"published", "indexed"} and not args.resume:
             results.append({"platform": platform, "status": "skipped", "reason": "unchanged source hash"})
             if not args.json:
                 print(f"[{platform}] skipped (unchanged source hash)")
+            if not args.dry_run:
+                save(data)
             continue
         item["lastAttemptAt"] = now()
         info["version"] = args.version or get_version(record)
@@ -134,6 +140,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
         results.append({"platform": platform, "status": result.status, "message": result.message})
         if not args.json:
             print(f"[{platform}] {result.status}: {result.message}")
+        if not args.dry_run:
+            save(data)
     if not args.dry_run:
         save(data)
     report = {"status": "completed", "failures": failures, "sourceKey": key, "preflight": info, "results": results}

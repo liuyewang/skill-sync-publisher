@@ -122,12 +122,12 @@ def hol(info: dict[str, Any], dry_run: bool, **_: Any) -> Result:
     if not dry_run and not command("npx"):
         return Result("blocked", "npx is required for HOL Registry")
     directory = info["skillDir"]
-    quote = run(["npx", "@hol-org/registry", "skills", "quote", "--dir", directory], Path(info["repoRoot"]), dry_run)
+    quote = run(["npx", "--yes", "@hol-org/registry", "skills", "quote", "--dir", directory], Path(info["repoRoot"]), dry_run)
     if quote.status == "failed":
         return quote
     if dry_run or not _.get("yes", False):
         return Result("planned", "HOL quote is ready; user confirmation is required before publish", {"quote": quote.message})
-    return run(["npx", "@hol-org/registry", "skills", "publish", "--dir", directory], Path(info["repoRoot"]))
+    return run(["npx", "--yes", "@hol-org/registry", "skills", "publish", "--dir", directory], Path(info["repoRoot"]))
 
 
 def clawhub(info: dict[str, Any], dry_run: bool, **kwargs: Any) -> Result:
