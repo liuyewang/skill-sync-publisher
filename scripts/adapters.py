@@ -116,7 +116,7 @@ def awesome(info: dict[str, Any], dry_run: bool, **kwargs: Any) -> Result:
         heading = "### Development & Workflow"
         if heading not in content:
             return Result("blocked", "could not locate the Development & Workflow section in the Awesome list")
-        lines = content.splitlines()
+        lines = [line for line in content.splitlines() if source_url not in line]
         start = next(i for i, line in enumerate(lines) if line.strip() == heading) + 1
         end = next((i for i in range(start, len(lines)) if lines[i].startswith("### ") or lines[i].startswith("## ")), len(lines))
         key = info["name"].casefold()
@@ -127,8 +127,7 @@ def awesome(info: dict[str, Any], dry_run: bool, **kwargs: Any) -> Result:
                 if key < label:
                     insert_at = i
                     break
-        if entry not in lines:
-            lines.insert(insert_at, entry)
+        lines.insert(insert_at, entry)
         checkout_readme.write_text("\n".join(lines) + "\n", encoding="utf-8")
         if existing_pr and not (checkout / ".git").exists():
             return Result("failed", "existing Awesome PR was detected but its branch is unavailable", failure_class="remote")
