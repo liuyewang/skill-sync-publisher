@@ -52,7 +52,8 @@ def github(info: dict[str, Any], dry_run: bool, yes: bool) -> Result:
     if not info.get("gitStatus"):
         sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, text=True, capture_output=True, check=False).stdout.strip()
         return Result("published", "GitHub source is already clean and current", {"sourceCommit": sha})
-    add = run(["git", "add", "--", info["skillDir"]], root)
+    add_paths = info.get("gitFiles") or [info["skillDir"]]
+    add = run(["git", "add", "--", *add_paths], root)
     if add.status == "failed":
         return add
     commit = run(["git", "commit", "-m", message], root)

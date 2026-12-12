@@ -6,11 +6,18 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from preflight import inspect
-from state import PLATFORMS, get_record, load, now, save, state_path
-from adapters import ADAPTERS
-from layout import check_layout, layout_status, write_layout
-from versioning import read_version
+try:
+    from .preflight import inspect
+    from .state import PLATFORMS, get_record, load, now, save, state_path
+    from .adapters import ADAPTERS
+    from .layout import check_layout, layout_status, write_layout
+    from .versioning import read_version
+except ImportError:  # direct execution through bin/skill-sync or python scripts/sync.py
+    from preflight import inspect
+    from state import PLATFORMS, get_record, load, now, save, state_path
+    from adapters import ADAPTERS
+    from layout import check_layout, layout_status, write_layout
+    from versioning import read_version
 
 
 def print_json(value: Any) -> None:

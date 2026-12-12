@@ -13,6 +13,7 @@ SECRET_CONTENT = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b[A-Z0-9_]*(TOKEN|API[_-]?KEY|SECRET|PASSWORD)\s*=\s*['\"]?[A-Za-z0-9_\-]{12,}",
     re.I,
 )
+PACKAGE_EXCLUDED_NAMES = {".DS_Store"}
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -68,11 +69,17 @@ def inspect(skill_dir: Path) -> dict[str, Any]:
     text = skill_file.read_text(encoding="utf-8")
     fields, errors = _frontmatter(text)
     files: list[str] = []
+    git_files: list[str] = []
+    excluded_files: list[str] = []
     blocked: list[str] = []
     digest = hashlib.sha256()
     for path in sorted(p for p in skill_dir.rglob("*") if p.is_file() and ".git" not in p.parts and "__pycache__" not in p.parts and p.suffix != ".pyc"):
         rel = path.relative_to(skill_dir).as_posix()
+        if path.name in PACKAGE_EXCLUDED_NAMES:
+            excluded_files.append(rel)
+            continue
         files.append(rel)
+        git_files.append(path.relative_to(repo_root).as_posix())
         digest.update(rel.encode() + b"\0")
         data = path.read_bytes()
         digest.update(data)
@@ -103,6 +110,8 @@ def inspect(skill_dir: Path) -> dict[str, Any]:
         "name": fields.get("name"),
         "description": fields.get("description"),
         "files": files,
+        "gitFiles": git_files,
+        "excludedFiles": excluded_files,
         "sourceHash": f"sha256:{digest.hexdigest()}",
         "gitBranch": _git(repo_root, "branch", "--show-current"),
         "gitCommit": _git(repo_root, "rev-parse", "HEAD"),

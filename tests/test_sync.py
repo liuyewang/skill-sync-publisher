@@ -1,9 +1,11 @@
+import argparse
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 
@@ -152,6 +154,89 @@ class SyncCliTests(unittest.TestCase):
         result = directory({"gitRemote": "https://github.com/example/demo"}, "skillsmp")
         self.assertEqual(result.status, "planned")
         self.assertNotEqual(result.status, "published")
+
+    def test_preflight_excludes_macos_metadata_from_skill_package_and_hash(self):
+        from scripts.preflight import inspect
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            skill = self.make_skill(root)
+            before = inspect(skill)
+            (skill / ".DS_Store").write_bytes(b"private desktop metadata")
+            after = inspect(skill)
+            self.assertNotIn(".DS_Store", after["files"])
+            self.assertEqual(before["sourceHash"], after["sourceHash"])
+
+    def test_preflight_excludes_private_file_from_git_file_list(self):
+        from scripts.preflight import inspect
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            skill = self.make_skill(root)
+            (skill / ".DS_Store").write_bytes(b"private desktop metadata")
+            info = inspect(skill)
+            self.assertNotIn(".DS_Store", info["files"])
+            self.assertNotIn(".DS_Store", info["gitFiles"])
+
+    def test_sync_rejects_unknown_target_without_writing_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            skill = self.make_skill(root)
+            state = root / "state.json"
+            result = self.run_cli(skill, "sync", "--platform", "not-a-platform", state=state)
+            self.assertEqual(result.returncode, 2)
+            self.assertFalse(state.exists())
+
+    def test_sync_skips_duplicate_source_without_calling_adapter(self):
+        import scripts.sync as sync_module
+        from scripts.adapters import Result
+        from scripts.preflight import inspect
+        from scripts.state import save
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            skill = self.make_skill(root)
+            state = root / "state.json"
+            os.environ["SKILL_SYNC_STATE"] = str(state)
+            try:
+                info = inspect(skill)
+                save({"version": 2, "skills": {info["sourceKey"]: {"platforms": {"skillsmp": {"choice": "enabled", "status": "published", "sourceHash": info["sourceHash"]}}}}})
+                calls = []
+                def fake_adapter(*args, **kwargs):
+                    calls.append(True)
+                    return Result("published", "unexpected call")
+                args = argparse.Namespace(skill_dir=str(skill), platform="skillsmp", dry_run=False, yes=True, resume=False, version=None, json=True)
+                with mock.patch.dict(sync_module.ADAPTERS, {"skillsmp": fake_adapter}):
+                    self.assertEqual(sync_module.cmd_sync(args), 0)
+                self.assertEqual(calls, [])
+            finally:
+                os.environ.pop("SKILL_SYNC_STATE", None)
+
+    def test_sync_persists_success_before_later_platform_failure(self):
+        import scripts.sync as sync_module
+        from scripts.adapters import Result
+        from scripts.preflight import inspect
+        from scripts.state import load, save
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            skill = self.make_skill(root)
+            state = root / "state.json"
+            os.environ["SKILL_SYNC_STATE"] = str(state)
+            try:
+                info = inspect(skill)
+                save({"version": 2, "skills": {info["sourceKey"]: {"platforms": {
+                    "skillsmp": {"choice": "enabled"}, "lobehub": {"choice": "enabled"}
+                }}}})
+                def success(*args, **kwargs):
+                    return Result("published", "first target ok")
+                def failure(*args, **kwargs):
+                    return Result("failed", "second target failed", failure_class="remote")
+                args = argparse.Namespace(skill_dir=str(skill), platform="skillsmp,lobehub", dry_run=False, yes=True, resume=False, version=None, json=True)
+                with mock.patch.dict(sync_module.ADAPTERS, {"skillsmp": success, "lobehub": failure}):
+                    self.assertEqual(sync_module.cmd_sync(args), 1)
+                platforms = load()["skills"][info["sourceKey"]]["platforms"]
+                self.assertEqual(platforms["skillsmp"]["status"], "published")
+                self.assertEqual(platforms["lobehub"]["status"], "failed")
+                self.assertEqual(platforms["lobehub"]["failureClass"], "remote")
+            finally:
+                os.environ.pop("SKILL_SYNC_STATE", None)
 
 
 if __name__ == "__main__":
